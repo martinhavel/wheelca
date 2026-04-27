@@ -1,6 +1,7 @@
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import pg from 'pg';
+import { runMigrations } from './db/migrate.js';
 import { barriersRoutes } from './routes/barriers.js';
 import { poisRoutes } from './routes/pois.js';
 import { footwaysRoutes } from './routes/footways.js';
@@ -24,9 +25,20 @@ if (missingEnv.length) {
   process.exit(1);
 }
 
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  max: parseInt(process.env.DB_POOL_MAX || '20', 10),
+  idleTimeoutMillis: 30_000,
+  connectionTimeoutMillis: 5_000,
+});
 
-const app = Fastify({ logger: true });
+// Trust 1 reverse-proxy hop — that's the local cloudflared tunnel
+// container forwarding from Cloudflare. Fastify will then derive
+// request.ip from X-Forwarded-For instead of taking the socket peer
+// (which is always cloudflared's IP). Direct attackers cannot bypass
+// the rate limiter by spoofing X-Forwarded-For — Fastify only honours
+// it when the connection came from a trusted hop count.
+const app = Fastify({ logger: true, trustProxy: 1 });
 
 await app.register(cors, { origin: ["https://stage-wheelca.mhai.app", "https://wheelca.mhai.app", "http://localhost:3011"], credentials: true });
 
@@ -73,9 +85,17 @@ app.get('/api/pois/nearest', async (req, reply) => {
   };
 });
 
+// Cheap liveness probe — Docker HEALTHCHECK and Cloudflare hit this every
+// few seconds, no need to scan a 2.7k-row table for that.
 app.get('/api/health', async () => {
-  const result = await pool.query('SELECT NOW() as time, COUNT(*) as pois FROM pois');
-  return { status: 'ok', ...result.rows[0] };
+  return { status: 'ok', time: new Date().toISOString() };
+});
+
+// Readiness — confirms DB connection works. Use this for 'is the app
+// ready to serve traffic' checks; not for liveness loops.
+app.get('/api/ready', async () => {
+  await pool.query('SELECT 1');
+  return { status: 'ready', time: new Date().toISOString() };
 });
 
 app.get('/api/stats', async () => {
@@ -94,5 +114,29 @@ app.get('/api/stats', async () => {
   return stats.rows[0];
 });
 
+// Apply pending migrations before opening the listener — failure here
+// should keep the container in a CrashLoopBackOff style state, not
+// silently serve traffic against a half-migrated schema.
+try {
+  await runMigrations(pool, app.log);
+} catch (err) {
+  app.log.error({ err: err.message }, 'migration failed');
+  process.exit(1);
+}
+
 const port = parseInt(process.env.PORT || '3000');
 await app.listen({ port, host: '0.0.0.0' });
+
+// Graceful shutdown: drain in-flight requests, close DB pool, exit clean.
+const shutdown = async (signal) => {
+  app.log.info({ signal }, 'shutting down');
+  try {
+    await app.close();
+    await pool.end();
+  } catch (err) {
+    app.log.error({ err }, 'error during shutdown');
+  }
+  process.exit(0);
+};
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

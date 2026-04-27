@@ -37,21 +37,34 @@ export async function authRoutes(app) {
     }
   }, async (req, reply) => {
     const { email, password, display_name } = req.body;
+    const lowerEmail = email.toLowerCase();
+    const genericResponse = { message: 'If the email is valid, a verification link was sent' };
+    const appUrl = process.env.APP_URL || 'https://stage-wheelca.mhai.app';
 
-    const existing = await app.db.query('SELECT id FROM users WHERE email = $1', [email.toLowerCase()]);
-    if (existing.rows.length > 0) return reply.code(409).send({ error: 'Email je již registrován' });
+    const existing = await app.db.query('SELECT id FROM users WHERE email = $1', [lowerEmail]);
+    if (existing.rows.length > 0) {
+      // Don't leak that the email is taken (enumeration vector). Send a
+      // notice to the existing address with a password-reset link instead.
+      try {
+        await sendEmail(email, 'Wheelca - Pokus o registraci', `
+          <h2>Někdo se pokusil zaregistrovat tímto emailem</h2>
+          <p>Pokud jste to byli vy, máte už účet. <a href="${appUrl}/forgot-password">Resetujte si heslo</a> pokud si ho nepamatujete.</p>
+          <p>Pokud jste to nebyli vy, tento email můžete ignorovat.</p>
+        `);
+      } catch {}
+      return genericResponse;
+    }
 
     const password_hash = await bcrypt.hash(password, SALT_ROUNDS);
     const verify_token = nanoid(32);
     const verify_expires = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24h
 
-    const result = await app.db.query(
+    await app.db.query(
       `INSERT INTO users (email, password_hash, display_name, email_verify_token, email_verify_expires, consent_at)
        VALUES ($1, $2, $3, $4, $5, NOW()) RETURNING id, email`,
-      [email.toLowerCase(), password_hash, display_name || null, verify_token, verify_expires]
+      [lowerEmail, password_hash, display_name || null, verify_token, verify_expires]
     );
 
-    const appUrl = process.env.APP_URL || 'https://stage-wheelca.mhai.app';
     await sendEmail(email, 'Wheelca - Ověření emailu', `
       <h2>Vítejte ve Wheelca!</h2>
       <p>Klikněte pro ověření emailu:</p>
@@ -59,7 +72,7 @@ export async function authRoutes(app) {
       <p>Odkaz platí 24 hodin.</p>
     `);
 
-    return { id: result.rows[0].id, email: result.rows[0].email, message: 'Verification email sent' };
+    return genericResponse;
   });
 
   // Verify email

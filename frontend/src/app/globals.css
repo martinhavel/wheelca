@@ -1,3 +1,6 @@
+@import 'leaflet.markercluster/dist/MarkerCluster.css';
+@import 'leaflet.markercluster/dist/MarkerCluster.Default.css';
+
 *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
 
 /* a11y: skip link, visible only on keyboard focus */
