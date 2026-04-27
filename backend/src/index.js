@@ -32,7 +32,13 @@ const pool = new Pool({
   connectionTimeoutMillis: 5_000,
 });
 
-const app = Fastify({ logger: true });
+// Trust 1 reverse-proxy hop — that's the local cloudflared tunnel
+// container forwarding from Cloudflare. Fastify will then derive
+// request.ip from X-Forwarded-For instead of taking the socket peer
+// (which is always cloudflared's IP). Direct attackers cannot bypass
+// the rate limiter by spoofing X-Forwarded-For — Fastify only honours
+// it when the connection came from a trusted hop count.
+const app = Fastify({ logger: true, trustProxy: 1 });
 
 await app.register(cors, { origin: ["https://stage-wheelca.mhai.app", "https://wheelca.mhai.app", "http://localhost:3011"], credentials: true });
 
