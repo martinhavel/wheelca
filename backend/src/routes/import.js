@@ -1,6 +1,6 @@
 export async function importRoutes(app) {
   // Import POI z OSM Overpass API pro daný bbox
-  app.post('/osm-pois', async (req, reply) => {
+  app.post('/osm-pois', { preHandler: [app.requireAdmin] }, async (req, reply) => {
     const minLat = parseFloat(req.body.minLat);
     const minLng = parseFloat(req.body.minLng);
     const maxLat = parseFloat(req.body.maxLat);
@@ -61,7 +61,7 @@ export async function importRoutes(app) {
   });
 
   // Import chodníků z OSM
-  app.post('/osm-footways', async (req, reply) => {
+  app.post('/osm-footways', { preHandler: [app.requireAdmin] }, async (req, reply) => {
     const minLat = parseFloat(req.body.minLat);
     const minLng = parseFloat(req.body.minLng);
     const maxLat = parseFloat(req.body.maxLat);
@@ -125,7 +125,7 @@ export async function importRoutes(app) {
   });
 
   // Import WC/toalet z OSM (i bez wheelchair tagu)
-  app.post('/osm-toilets', async (req, reply) => {
+  app.post('/osm-toilets', { preHandler: [app.requireAdmin] }, async (req, reply) => {
     const minLat = parseFloat(req.body.minLat);
     const minLng = parseFloat(req.body.minLng);
     const maxLat = parseFloat(req.body.maxLat);
