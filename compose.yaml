@@ -12,6 +12,7 @@ services:
       - ./backend/src/db/init.sql:/docker-entrypoint-initdb.d/01-init.sql
       - ./scripts/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql
       - ./backend/src/db/002-auth.sql:/docker-entrypoint-initdb.d/03-auth.sql
+      - ./backend/src/db/003-ratings-unique.sql:/docker-entrypoint-initdb.d/04-ratings-unique.sql
     ports:
       - "127.0.0.1:5433:5432"
     healthcheck:

@@ -1,5 +1,6 @@
 import './globals.css';
 import { AuthProvider } from '../components/AuthContext';
+import ServiceWorkerRegistrar from '../components/ServiceWorkerRegistrar';
 
 export const metadata = {
   title: 'Wheelca — Bezbarierova mapa',
@@ -22,7 +23,10 @@ export default function RootLayout({ children }) {
           crossOrigin="anonymous"
         />
       </head>
-      <body><AuthProvider>{children}</AuthProvider></body>
+      <body>
+        <ServiceWorkerRegistrar />
+        <AuthProvider>{children}</AuthProvider>
+      </body>
     </html>
   );
 }

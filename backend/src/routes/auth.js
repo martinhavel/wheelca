@@ -109,17 +109,22 @@ export async function authRoutes(app) {
     await app.db.query('UPDATE users SET last_login_at = NOW() WHERE id = $1', [user.id]);
 
     const token = signToken(user);
-
-    reply.setCookie('wc_token', token, {
-      httpOnly: true,
+    const csrf = nanoid(32);
+    const cookieOpts = {
       secure: true,
       sameSite: 'lax',
       path: '/',
       maxAge: 7 * 24 * 60 * 60
-    });
+    };
+
+    // Auth cookie: httpOnly so XSS cannot read the JWT.
+    reply.setCookie('wc_token', token, { ...cookieOpts, httpOnly: true });
+    // CSRF cookie: readable by JS so the SPA can echo it as X-CSRF-Token
+    // header (double-submit pattern). Cross-origin attackers cannot read it.
+    reply.setCookie('wc_csrf', csrf, { ...cookieOpts, httpOnly: false });
 
     return {
-      token,
+      csrf,
       user: {
         id: user.id,
         email: user.email,
@@ -133,6 +138,7 @@ export async function authRoutes(app) {
   // Logout
   app.post('/logout', async (req, reply) => {
     reply.clearCookie('wc_token', { path: '/' });
+    reply.clearCookie('wc_csrf', { path: '/' });
     return { message: 'Logged out' };
   });
 

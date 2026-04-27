@@ -1,10 +1,11 @@
 'use client';
 import { useState, useEffect } from 'react';
 import { useAuth } from '../../components/AuthContext';
+import { authFetch } from '../../lib/api';
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3010';
 
 export default function ProfilePage() {
-  const { user, token, logout, isLoading } = useAuth();
+  const { user, logout, isLoading } = useAuth();
   const [name, setName] = useState('');
   const [wheelchairType, setWheelchairType] = useState('');
   const [maxIncline, setMaxIncline] = useState('');
@@ -28,8 +29,8 @@ export default function ProfilePage() {
   const saveProfile = async (e) => {
     e.preventDefault(); setMsg(''); setLoading(true);
     try {
-      const res = await fetch(`${API}/api/auth/profile`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      const res = await authFetch(`${API}/api/auth/profile`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ display_name: name, wheelchair_type: wheelchairType || null, max_incline: maxIncline ? parseFloat(maxIncline) : null })
       });
       if (res.ok) setMsg('Ulozeno'); else { const d = await res.json(); setMsg(d.error || 'Chyba'); }
@@ -40,8 +41,8 @@ export default function ProfilePage() {
   const changePw = async (e) => {
     e.preventDefault(); setPwMsg('');
     try {
-      const res = await fetch(`${API}/api/auth/change-password`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      const res = await authFetch(`${API}/api/auth/change-password`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ old_password: oldPw, new_password: newPw })
       });
       if (res.ok) { setPwMsg('Heslo změněno'); setOldPw(''); setNewPw(''); }
@@ -50,7 +51,7 @@ export default function ProfilePage() {
   };
 
   const exportData = async () => {
-    const res = await fetch(`${API}/api/auth/gdpr-export`, { headers: { Authorization: `Bearer ${token}` } });
+    const res = await authFetch(`${API}/api/auth/gdpr-export`, {  });
     const data = await res.json();
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'my-data.json'; a.click();
@@ -58,7 +59,7 @@ export default function ProfilePage() {
 
   const deleteAccount = async () => {
     if (!confirm('Opravdu chcete smazat účet? Toto nelze vzít zpět.')) return;
-    const res = await fetch(`${API}/api/auth/delete-account`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+    const res = await authFetch(`${API}/api/auth/delete-account`, { method: 'DELETE',  });
     if (res.ok) { logout(); window.location.href = '/'; }
   };
 

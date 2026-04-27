@@ -10,6 +10,7 @@ import { t, getLang, setLang, SUPPORTED_LANGS, getSurface, getSmoothness, getCat
 import { CITIES } from '../lib/cities';
 import OfflineManager from './OfflineManager';
 import { useAuth } from './AuthContext';
+import { useDialog } from '../lib/useDialog';
 import UserMenu from './UserMenu';
 import SaveRouteDialog from './SaveRouteDialog';
 
@@ -94,13 +95,20 @@ function FootwayLayer({ data, lang }) {
       }),
       onEachFeature: (feature, layer) => {
         const p = feature.properties;
-        layer.bindPopup(
-          '<b>' + t('sidewalk', lang) + '</b><br/>' +
-          t('surface', lang) + ': ' + (getSurface(p.surface, lang) || p.surface || '?') + '<br/>' +
-          t('smoothness', lang) + ': ' + (getSmoothness(p.smoothness, lang) || p.smoothness || '?') + '<br/>' +
-          t('slope', lang) + ': ' + (p.incline || '?') + '<br/>' +
-          t('accessibility', lang) + ': ' + getScoreLabel(p.accessibility_score, lang)
-        );
+        // Build popup as a real DOM tree to avoid HTML injection from
+        // user-mutable OSM tags (surface/smoothness/incline can be free text).
+        const root = L.DomUtil.create('div');
+        const head = L.DomUtil.create('b', '', root);
+        head.textContent = t('sidewalk', lang);
+        const addRow = (labelKey, value) => {
+          root.appendChild(document.createElement('br'));
+          root.appendChild(document.createTextNode(t(labelKey, lang) + ': ' + (value ?? '?')));
+        };
+        addRow('surface', getSurface(p.surface, lang) || p.surface);
+        addRow('smoothness', getSmoothness(p.smoothness, lang) || p.smoothness);
+        addRow('slope', p.incline);
+        addRow('accessibility', getScoreLabel(p.accessibility_score, lang));
+        layer.bindPopup(root);
       }
     }).addTo(map);
     return () => {
@@ -202,7 +210,7 @@ function parseUrlParams() {
 }
 
 export default function MapView() {
-  const { user, token: authToken } = useAuth();
+  const { user } = useAuth();
   const [showSaveRoute, setShowSaveRoute] = useState(false);
   const [searchResult, setSearchResult] = useState(null);
   const [pendingNavTarget, setPendingNavTarget] = useState(null); // { name, lat, lng }
@@ -1248,7 +1256,7 @@ export default function MapView() {
         />
       )}
 
-      {showSaveRoute && route && <SaveRouteDialog route={route} routeStart={routeStart} routeEnd={routeEnd} routeInfo={routeInfo} token={authToken} onClose={() => setShowSaveRoute(false)} onSaved={() => showToast("Trasa uložena")} />}
+      {showSaveRoute && route && <SaveRouteDialog route={route} routeStart={routeStart} routeEnd={routeEnd} routeInfo={routeInfo} onClose={() => setShowSaveRoute(false)} onSaved={() => showToast("Trasa uložena")} />}
       {/* Search result info card */}
       {searchResult && (
         <div className="search-result-card">
@@ -1276,11 +1284,20 @@ function ReportDialog({ position, onSubmit, onClose, isOffline, lang }) {
   const [desc, setDesc] = useState('');
   const [severity, setSeverity] = useState(2);
   const barrierTypes = getBarrierTypes(lang);
+  const dialogRef = useDialog(onClose);
 
   return (
     <div className="report-overlay" onClick={onClose}>
-      <div className="report-dialog" onClick={e => e.stopPropagation()}>
-        <h2>{t('reportTitle', lang)}</h2>
+      <div
+        className="report-dialog"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="report-dialog-title"
+        tabIndex={-1}
+        onClick={e => e.stopPropagation()}
+      >
+        <h2 id="report-dialog-title">{t('reportTitle', lang)}</h2>
         {isOffline && (
           <div style={{ background: '#eab30822', border: '1px solid #eab308', borderRadius: 6, padding: '6px 10px', margin: '8px 0', color: '#eab308', fontSize: 12 }}>
             {t('reportOfflineNote', lang)}
@@ -1309,6 +1326,7 @@ function ReportDialog({ position, onSubmit, onClose, isOffline, lang }) {
 function RatingDialog({ poi, onSubmit, onClose, isOffline, lang }) {
   const [rating, setRating] = useState(poi.properties?.wheelchair || 'yes');
   const [comment, setComment] = useState('');
+  const dialogRef = useDialog(onClose);
 
   const RATING_OPTIONS = [
     { value: 'yes', label: t('rateYes', lang), color: '#22c55e', desc: t('rateYesDesc', lang) },
@@ -1318,8 +1336,16 @@ function RatingDialog({ poi, onSubmit, onClose, isOffline, lang }) {
 
   return (
     <div className="report-overlay" onClick={onClose}>
-      <div className="report-dialog" onClick={e => e.stopPropagation()}>
-        <h2>{t('rateTitle', lang)}</h2>
+      <div
+        className="report-dialog"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="rating-dialog-title"
+        tabIndex={-1}
+        onClick={e => e.stopPropagation()}
+      >
+        <h2 id="rating-dialog-title">{t('rateTitle', lang)}</h2>
         {isOffline && (
           <div style={{ background: '#eab30822', border: '1px solid #eab308', borderRadius: 6, padding: '6px 10px', margin: '8px 0', color: '#eab308', fontSize: 12 }}>
             {t('rateOfflineNote', lang)}

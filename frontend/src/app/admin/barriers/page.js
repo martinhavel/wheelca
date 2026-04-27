@@ -1,16 +1,17 @@
 'use client';
 import { useState, useEffect } from 'react';
 import { useAuth } from '../../../components/AuthContext';
+import { authFetch } from '../../../lib/api';
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3010';
 
 export default function AdminBarriersPage() {
-  const { user, token, isLoading } = useAuth();
+  const { user, isLoading } = useAuth();
   const [barriers, setBarriers] = useState([]);
   const [loading, setLoading] = useState(true);
 
   const load = () => {
     if (!token) return;
-    fetch(`${API}/api/admin/barriers`, { headers: { Authorization: `Bearer ${token}` } })
+    authFetch(`${API}/api/admin/barriers`, {  })
       .then(r => r.json()).then(d => { setBarriers(d.barriers || []); setLoading(false); })
       .catch(() => setLoading(false));
   };
@@ -21,12 +22,12 @@ export default function AdminBarriersPage() {
   if (!user || user.role !== 'admin') { if (typeof window !== 'undefined') window.location.href = '/'; return null; }
 
   const verify = async (id) => {
-    await fetch(`${API}/api/admin/barriers/${id}/verify`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+    await authFetch(`${API}/api/admin/barriers/${id}/verify`, { method: 'POST',  });
     load();
   };
   const del = async (id) => {
     if (!confirm('Smazat barieru?')) return;
-    await fetch(`${API}/api/admin/barriers/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+    await authFetch(`${API}/api/admin/barriers/${id}`, { method: 'DELETE',  });
     load();
   };
 

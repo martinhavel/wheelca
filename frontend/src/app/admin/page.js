@@ -1,15 +1,16 @@
 'use client';
 import { useState, useEffect } from 'react';
 import { useAuth } from '../../components/AuthContext';
+import { authFetch } from '../../lib/api';
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3010';
 
 export default function AdminPage() {
-  const { user, token, isLoading } = useAuth();
+  const { user, isLoading } = useAuth();
   const [stats, setStats] = useState(null);
 
   useEffect(() => {
     if (!token) return;
-    fetch(`${API}/api/admin/stats`, { headers: { Authorization: `Bearer ${token}` } })
+    authFetch(`${API}/api/admin/stats`, {  })
       .then(r => r.ok ? r.json() : null).then(d => setStats(d)).catch(() => {});
   }, [token]);
 
