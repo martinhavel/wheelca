@@ -94,13 +94,20 @@ function FootwayLayer({ data, lang }) {
       }),
       onEachFeature: (feature, layer) => {
         const p = feature.properties;
-        layer.bindPopup(
-          '<b>' + t('sidewalk', lang) + '</b><br/>' +
-          t('surface', lang) + ': ' + (getSurface(p.surface, lang) || p.surface || '?') + '<br/>' +
-          t('smoothness', lang) + ': ' + (getSmoothness(p.smoothness, lang) || p.smoothness || '?') + '<br/>' +
-          t('slope', lang) + ': ' + (p.incline || '?') + '<br/>' +
-          t('accessibility', lang) + ': ' + getScoreLabel(p.accessibility_score, lang)
-        );
+        // Build popup as a real DOM tree to avoid HTML injection from
+        // user-mutable OSM tags (surface/smoothness/incline can be free text).
+        const root = L.DomUtil.create('div');
+        const head = L.DomUtil.create('b', '', root);
+        head.textContent = t('sidewalk', lang);
+        const addRow = (labelKey, value) => {
+          root.appendChild(document.createElement('br'));
+          root.appendChild(document.createTextNode(t(labelKey, lang) + ': ' + (value ?? '?')));
+        };
+        addRow('surface', getSurface(p.surface, lang) || p.surface);
+        addRow('smoothness', getSmoothness(p.smoothness, lang) || p.smoothness);
+        addRow('slope', p.incline);
+        addRow('accessibility', getScoreLabel(p.accessibility_score, lang));
+        layer.bindPopup(root);
       }
     }).addTo(map);
     return () => {
