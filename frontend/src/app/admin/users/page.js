@@ -1,10 +1,11 @@
 'use client';
 import { useState, useEffect } from 'react';
 import { useAuth } from '../../../components/AuthContext';
+import { authFetch } from '../../../lib/api';
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3010';
 
 export default function AdminUsersPage() {
-  const { user, token, isLoading } = useAuth();
+  const { user, isLoading } = useAuth();
   const [users, setUsers] = useState([]);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
@@ -12,7 +13,7 @@ export default function AdminUsersPage() {
   const load = () => {
     if (!token) return;
     const q = search ? `?search=${encodeURIComponent(search)}` : '';
-    fetch(`${API}/api/admin/users${q}`, { headers: { Authorization: `Bearer ${token}` } })
+    authFetch(`${API}/api/admin/users${q}`, {  })
       .then(r => r.json()).then(d => { setUsers(d.users || []); setLoading(false); })
       .catch(() => setLoading(false));
   };
@@ -24,7 +25,7 @@ export default function AdminUsersPage() {
 
   const toggleBan = async (id, banned) => {
     const endpoint = banned ? 'unban' : 'ban';
-    await fetch(`${API}/api/admin/users/${id}/${endpoint}`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+    await authFetch(`${API}/api/admin/users/${id}/${endpoint}`, { method: 'POST',  });
     load();
   };
 

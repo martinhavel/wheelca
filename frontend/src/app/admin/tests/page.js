@@ -1,16 +1,17 @@
 'use client';
 import { useState, useEffect } from 'react';
 import { useAuth } from '../../../components/AuthContext';
+import { authFetch } from '../../../lib/api';
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3010';
 
 export default function AdminTestsPage() {
-  const { user, token, isLoading } = useAuth();
+  const { user, isLoading } = useAuth();
   const [tests, setTests] = useState([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     if (!token) return;
-    fetch(`${API}/api/admin/tests`, { headers: { Authorization: `Bearer ${token}` } })
+    authFetch(`${API}/api/admin/tests`, {  })
       .then(r => r.json()).then(d => { setTests(d.tests || []); setLoading(false); })
       .catch(() => setLoading(false));
   }, [token]);

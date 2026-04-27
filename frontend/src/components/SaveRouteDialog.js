@@ -1,5 +1,6 @@
 'use client';
 import { useState } from 'react';
+import { authFetch } from '../lib/api';
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3010';
 
 export default function SaveRouteDialog({ route, routeStart, routeEnd, routeInfo, token, onClose, onSaved }) {
@@ -13,9 +14,9 @@ export default function SaveRouteDialog({ route, routeStart, routeEnd, routeInfo
     setError('');
     try {
       console.log('Saving route, token:', token ? 'present' : 'missing', 'route:', !!route);
-      const res = await fetch(`${API}/api/routes`, {
+      const res = await authFetch(`${API}/api/routes`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({ name: name.trim(), start_point: routeStart, end_point: routeEnd, route_geojson: route, distance_m: routeInfo?.dist, duration_s: routeInfo?.dur, engine: routeInfo?.engine })
       });

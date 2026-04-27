@@ -1,16 +1,17 @@
 'use client';
 import { useState, useEffect } from 'react';
 import { useAuth } from '../../components/AuthContext';
+import { authFetch } from '../../lib/api';
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3010';
 
 export default function RoutesPage() {
-  const { user, token, isLoading } = useAuth();
+  const { user, isLoading } = useAuth();
   const [routes, setRoutes] = useState([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     if (!token) return;
-    fetch(`${API}/api/routes`, { headers: { Authorization: `Bearer ${token}` } })
+    authFetch(`${API}/api/routes`, {  })
       .then(r => r.json()).then(d => { setRoutes(Array.isArray(d) ? d : d.routes || []); setLoading(false); })
       .catch(() => setLoading(false));
   }, [token]);
@@ -20,13 +21,13 @@ export default function RoutesPage() {
 
   const deleteRoute = async (id) => {
     if (!confirm('Smazat trasu?')) return;
-    await fetch(`${API}/api/routes/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+    await authFetch(`${API}/api/routes/${id}`, { method: 'DELETE',  });
     setRoutes(routes.filter(r => r.id !== id));
   };
 
   const viewRoute = async (id) => {
     try {
-      const res = await fetch(`${API}/api/routes/${id}`, { headers: { Authorization: `Bearer ${token}` } });
+      const res = await authFetch(`${API}/api/routes/${id}`, {  });
       const data = await res.json();
       if (data.start_lng != null && data.end_lng != null) {
         const params = new URLSearchParams({
@@ -43,7 +44,7 @@ export default function RoutesPage() {
   };
 
   const shareRoute = async (id) => {
-    const res = await fetch(`${API}/api/routes/${id}/share`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+    const res = await authFetch(`${API}/api/routes/${id}/share`, { method: 'POST',  });
     const data = await res.json();
     if (data.share_url) {
       await navigator.clipboard.writeText(data.share_url).catch(() => {});

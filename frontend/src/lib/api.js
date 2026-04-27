@@ -1,7 +1,27 @@
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3010';
 
+// Read the wc_csrf cookie set by the backend on login. JS can read it
+// (httpOnly:false on purpose); cross-origin attackers cannot.
+function readCsrf() {
+  if (typeof document === 'undefined') return '';
+  const m = document.cookie.match(/(?:^|;\s*)wc_csrf=([^;]+)/);
+  return m ? decodeURIComponent(m[1]) : '';
+}
+
+// Cookie-aware fetch. Sends credentials, auto-injects X-CSRF-Token on
+// state-changing methods. Drop-in replacement for `fetch` in browser code.
+export function authFetch(url, options = {}) {
+  const opts = { credentials: 'include', ...options, headers: { ...(options.headers || {}) } };
+  const method = (opts.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') {
+    const csrf = readCsrf();
+    if (csrf) opts.headers['X-CSRF-Token'] = csrf;
+  }
+  return fetch(url, opts);
+}
+
 async function apiCall(url, options) {
-  const res = await fetch(url, options);
+  const res = await authFetch(url, options);
   if (!res.ok) {
     const text = await res.text().catch(() => '');
     throw new Error(`API error ${res.status}: ${text.slice(0, 200)}`);
