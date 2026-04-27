@@ -49,7 +49,7 @@ jobs:
       - name: Build and restart containers
         working-directory: /opt/docker/compose/wheelchair-map
         run: |
-          docker compose build --no-cache backend frontend
+          docker compose build backend frontend
           docker compose up -d --force-recreate backend frontend
           echo "Staging deploy complete: $(date)"
 
@@ -88,6 +88,6 @@ jobs:
           key: ${{ secrets.DEPLOY_SSH_KEY }}
           script: |
             cd /opt/docker/compose/wheelchair-map
-            docker compose build --no-cache backend frontend
+            docker compose build backend frontend
             docker compose up -d --force-recreate backend frontend
             echo "Production deploy complete: $(date)"
