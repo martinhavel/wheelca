@@ -78,6 +78,84 @@ function DataLoader({ onMoveEnd }) {
   return null;
 }
 
+// POI markers + clustering. Imperative because rendering 2000+ React-Leaflet
+// <Marker> nodes makes pan-end re-render the whole tree (~hundreds of ms
+// jank). Marker cluster groups also reduce visual noise at low zooms.
+function PoiClusterLayer({ data, wcOnly, lang, onRate }) {
+  const map = useMap();
+  const layerRef = useRef(null);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let cancelled = false;
+    (async () => {
+      // markercluster patches L.markerClusterGroup onto the global L when
+      // it loads. Lazy-import so it doesn't bloat the initial bundle.
+      await import('leaflet.markercluster');
+      if (cancelled) return;
+      if (layerRef.current) {
+        map.removeLayer(layerRef.current);
+        layerRef.current = null;
+      }
+      if (!data?.features?.length) return;
+      const cluster = L.markerClusterGroup({
+        chunkedLoading: true,
+        showCoverageOnHover: false,
+        maxClusterRadius: 50,
+        spiderfyOnMaxZoom: true,
+      });
+      const filtered = wcOnly ? data.features.filter((f) => f.properties.category === 'toilets') : data.features;
+      for (const f of filtered) {
+        const [lng, latC] = f.geometry.coordinates;
+        const props = f.properties;
+        const color = WHEELCHAIR_ICONS[props.wheelchair];
+        const icon = props.category === 'toilets' ? createWcIcon(color) : createCircleIcon(color);
+        const marker = L.marker([latC, lng], { icon });
+        // Build popup as DOM tree, never innerHTML — POI names and tag
+        // values come from OSM and can contain arbitrary markup.
+        const popup = L.DomUtil.create('div');
+        const title = L.DomUtil.create('b', '', popup);
+        title.textContent = props.name || t('noName', lang);
+        popup.appendChild(document.createElement('br'));
+        popup.appendChild(document.createTextNode((getCategory(props.category, lang) || props.category) + ''));
+        popup.appendChild(document.createElement('br'));
+        popup.appendChild(document.createTextNode(getWheelchairLabel(props.wheelchair, lang)));
+        if (props.category === 'toilets' && props.tags?.fee) {
+          popup.appendChild(document.createElement('br'));
+          popup.appendChild(document.createTextNode(
+            t('wcFee', lang) + ': ' + (props.tags.fee === 'yes' ? t('wcYes', lang) : t('wcNo', lang))
+          ));
+        }
+        if (props.category === 'toilets' && props.tags?.opening_hours) {
+          popup.appendChild(document.createElement('br'));
+          popup.appendChild(document.createTextNode(t('wcHours', lang) + ': ' + props.tags.opening_hours));
+        }
+        popup.appendChild(document.createElement('br'));
+        const btn = L.DomUtil.create('button', '', popup);
+        btn.type = 'button';
+        btn.textContent = t('rateBtn', lang);
+        btn.style.cssText = 'margin-top:4px;padding:3px 8px;background:#4cc9f0;color:#1a1a2e;border:none;border-radius:4px;cursor:pointer;font-size:12px;font-weight:600';
+        L.DomEvent.on(btn, 'click', (e) => {
+          L.DomEvent.stop(e);
+          onRate?.(f);
+          marker.closePopup();
+        });
+        marker.bindPopup(popup);
+        cluster.addLayer(marker);
+      }
+      cluster.addTo(map);
+      layerRef.current = cluster;
+    })();
+    return () => {
+      cancelled = true;
+      if (layerRef.current) {
+        map.removeLayer(layerRef.current);
+        layerRef.current = null;
+      }
+    };
+  }, [data, map, wcOnly, lang, onRate]);
+  return null;
+}
+
 function FootwayLayer({ data, lang }) {
   const map = useMap();
   const layerRef = useRef(null);
@@ -904,27 +982,7 @@ export default function MapView() {
 
         {layers.footways && <FootwayLayer data={footways} lang={lang} />}
 
-        {layers.pois && pois?.features?.filter(f => !wcOnly || f.properties.category === 'toilets').map(f => (
-          <Marker
-            key={f.id}
-            position={[f.geometry.coordinates[1], f.geometry.coordinates[0]]}
-            icon={f.properties.category === 'toilets' ? createWcIcon(WHEELCHAIR_ICONS[f.properties.wheelchair]) : createCircleIcon(WHEELCHAIR_ICONS[f.properties.wheelchair])}
-            eventHandlers={{ click: () => {} }}
-          >
-            <Popup>
-              <b>{f.properties.name || t('noName', lang)}</b><br/>
-              {getCategory(f.properties.category, lang) || f.properties.category}<br/>
-              {getWheelchairLabel(f.properties.wheelchair, lang)}
-              {f.properties.category === 'toilets' && f.properties.tags?.fee && <><br/>{t('wcFee', lang)}: {f.properties.tags.fee === 'yes' ? t('wcYes', lang) : t('wcNo', lang)}</>}
-              {f.properties.category === 'toilets' && f.properties.tags?.opening_hours && <><br/>{t('wcHours', lang)}: {f.properties.tags.opening_hours}</>}
-              <br/>
-              <button onClick={() => setShowRating(f)} style={{
-                marginTop: 4, padding: '3px 8px', background: '#4cc9f0', color: '#1a1a2e',
-                border: 'none', borderRadius: 4, cursor: 'pointer', fontSize: 12, fontWeight: 600
-              }}>{t('rateBtn', lang)}</button>
-            </Popup>
-          </Marker>
-        ))}
+        {layers.pois && <PoiClusterLayer data={pois} wcOnly={wcOnly} lang={lang} onRate={setShowRating} />}
 
         {layers.barriers && barriers?.features?.map(f => (
           <Marker
