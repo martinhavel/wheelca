@@ -30,32 +30,40 @@ export async function barriersRoutes(app) {
     };
   });
 
-  // Nahlásit novou bariéru
-  app.post('/', async (req) => {
-    const { barrier_type, description, severity, lat, lng, photo_url, reported_by } = req.body;
-    if (!barrier_type || !lat || !lng) {
+  // Nahlásit novou bariéru — vyžaduje přihlášení
+  app.post('/', { preHandler: [app.authenticate] }, async (req, reply) => {
+    const { barrier_type, description, severity, lat, lng, photo_url } = req.body || {};
+    if (!barrier_type || lat == null || lng == null) {
+      reply.code(400);
       return { error: 'Missing required fields: barrier_type, lat, lng' };
     }
+    if (typeof lat !== 'number' || typeof lng !== 'number' ||
+        lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      reply.code(400);
+      return { error: 'Invalid coordinates' };
+    }
+    const sev = Math.max(1, Math.min(3, Number(severity) || 2));
+    const desc = typeof description === 'string' ? description.slice(0, 500) : null;
+    // reported_by always taken from authenticated user, never client-supplied
     const result = await app.db.query(`
       INSERT INTO barriers (barrier_type, description, severity, geom, photo_url, reported_by)
       VALUES ($1, $2, $3, ST_SetSRID(ST_MakePoint($4, $5), 4326), $6, $7)
       RETURNING id, barrier_type, created_at
-    `, [barrier_type, description, severity || 2, lng, lat, photo_url, reported_by]);
+    `, [barrier_type, desc, sev, lng, lat, photo_url, req.user.sub]);
     return result.rows[0];
   });
 
-  // Ověřit bariéru
-  app.patch('/:id/verify', async (req) => {
-    const { verified_by } = req.body || {};
+  // Ověřit bariéru — pouze admin; verified_by se bere ze session, ne z body
+  app.patch('/:id/verify', { preHandler: [app.requireAdmin] }, async (req) => {
     const result = await app.db.query(`
       UPDATE barriers SET verified = true, verified_by = $1, updated_at = NOW()
       WHERE id = $2 RETURNING id
-    `, [verified_by, req.params.id]);
+    `, [req.user.sub, req.params.id]);
     return result.rows[0] || { error: 'Not found' };
   });
 
-  // Deaktivovat bariéru (už neexistuje)
-  app.delete('/:id', async (req) => {
+  // Deaktivovat bariéru (už neexistuje) — pouze admin
+  app.delete('/:id', { preHandler: [app.requireAdmin] }, async (req) => {
     const result = await app.db.query(`
       UPDATE barriers SET active = false, updated_at = NOW()
       WHERE id = $1 RETURNING id
