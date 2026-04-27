@@ -10,7 +10,6 @@ export const metadata = {
 export const viewport = {
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,
 };
 
 export default function RootLayout({ children }) {
@@ -20,7 +19,7 @@ export default function RootLayout({ children }) {
         <link
           rel="stylesheet"
           href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-          crossOrigin=""
+          crossOrigin="anonymous"
         />
       </head>
       <body><AuthProvider>{children}</AuthProvider></body>

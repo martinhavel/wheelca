@@ -803,17 +803,20 @@ export default function MapView() {
     <div id="map-container" className={positionMode ? 'position-mode' : ''}>
       <UserMenu />
       {/* Floating search bar - ALWAYS visible */}
-      <div className="search-float" ref={searchBoxRef}>
+      <div className="search-float" ref={searchBoxRef} role="search">
+        <label htmlFor="map-search" className="visually-hidden">{t('searchPlaceholderShort', lang)}</label>
         <input
+          id="map-search"
           type="text"
           value={searchQuery}
           onChange={(e) => handleSearchInput(e.target.value)}
           onKeyDown={handleSearchKeyDown}
           placeholder={t('searchPlaceholderShort', lang)}
           autoComplete="off"
+          aria-label={t('searchPlaceholderShort', lang)}
         />
         {searchQuery && (
-          <button className="search-clear" onClick={handleSearchClear}>&times;</button>
+          <button className="search-clear" onClick={handleSearchClear} aria-label="Vymazat hledání" type="button">&times;</button>
         )}
         {searchResults !== null && (
           <div className="search-results">
@@ -831,23 +834,50 @@ export default function MapView() {
       </div>
 
       {/* Floating action buttons - ALWAYS visible */}
-      <div className="fab-group">
-        <button className="fab" onClick={() => setPanelOpen(!panelOpen)} title={panelOpen ? t('panelClose', lang) : t('panelOpen', lang)}>
-          {panelOpen ? '✕' : '☰'}
+      <nav className="fab-group" aria-label={t('panelOpen', lang)}>
+        <button
+          className="fab"
+          type="button"
+          onClick={() => setPanelOpen(!panelOpen)}
+          aria-label={panelOpen ? t('panelClose', lang) : t('panelOpen', lang)}
+          aria-expanded={panelOpen}
+        >
+          <span aria-hidden="true">{panelOpen ? '✕' : '☰'}</span>
         </button>
-        <button className="fab fab-locate" onClick={handleGeolocate} title={t('geoLocate', lang)}>
-          📍
+        <button
+          className="fab fab-locate"
+          type="button"
+          onClick={handleGeolocate}
+          aria-label={t('geoLocate', lang)}
+        >
+          <span aria-hidden="true">📍</span>
         </button>
-        <button className="fab fab-route" onClick={() => { setRouteMode('start'); setRoute(null); setRouteInfo(null); setSearchResult(null); showToast(t('toastClickStart', lang)); }} title={t('findRoute', lang)}>
-          🧭
+        <button
+          className="fab fab-route"
+          type="button"
+          onClick={() => { setRouteMode('start'); setRoute(null); setRouteInfo(null); setSearchResult(null); showToast(t('toastClickStart', lang)); }}
+          aria-label={t('findRoute', lang)}
+        >
+          <span aria-hidden="true">🧭</span>
         </button>
-        <button className="fab fab-wc" onClick={handleFindWc} title={t('wcNearest', lang)}>
-          🚻
+        <button
+          className="fab fab-wc"
+          type="button"
+          onClick={handleFindWc}
+          aria-label={t('wcNearest', lang)}
+        >
+          <span aria-hidden="true">🚻</span>
         </button>
-        <button className="fab fab-layer" onClick={() => setLayers(l => ({ ...l, footways: !l.footways }))} title={layers.footways ? 'Skrýt chodníky' : 'Zobrazit chodníky'}>
-          {layers.footways ? '🟢' : '⚫'}
+        <button
+          className="fab fab-layer"
+          type="button"
+          onClick={() => setLayers(l => ({ ...l, footways: !l.footways }))}
+          aria-label={layers.footways ? 'Skrýt chodníky' : 'Zobrazit chodníky'}
+          aria-pressed={layers.footways}
+        >
+          <span aria-hidden="true">{layers.footways ? '🟢' : '⚫'}</span>
         </button>
-      </div>
+      </nav>
 
       {/* Map */}
       <MapContainer
