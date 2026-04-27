@@ -1,6 +1,7 @@
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import pg from 'pg';
+import { runMigrations } from './db/migrate.js';
 import { barriersRoutes } from './routes/barriers.js';
 import { poisRoutes } from './routes/pois.js';
 import { footwaysRoutes } from './routes/footways.js';
@@ -106,6 +107,16 @@ app.get('/api/stats', async () => {
   `);
   return stats.rows[0];
 });
+
+// Apply pending migrations before opening the listener — failure here
+// should keep the container in a CrashLoopBackOff style state, not
+// silently serve traffic against a half-migrated schema.
+try {
+  await runMigrations(pool, app.log);
+} catch (err) {
+  app.log.error({ err: err.message }, 'migration failed');
+  process.exit(1);
+}
 
 const port = parseInt(process.env.PORT || '3000');
 await app.listen({ port, host: '0.0.0.0' });
