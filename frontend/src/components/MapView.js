@@ -166,11 +166,19 @@ function FootwayLayer({ data, lang }) {
     }
     if (!data?.features?.length) return;
     layerRef.current = L.geoJSON(data, {
-      style: (feature) => ({
-        color: SCORE_COLORS[feature.properties.accessibility_score] || '#888',
-        weight: 4,
-        opacity: 0.8
-      }),
+      // Dual encoding: accessibility is shown by colour AND line pattern, so it
+      // stays distinguishable for colour-blind users (WCAG 1.4.1 Use of Color).
+      // 1=good=solid, 2=limited=dashed, 3=bad=dotted, 0=unknown=faint solid.
+      style: (feature) => {
+        const s = feature.properties.accessibility_score;
+        return {
+          color: SCORE_COLORS[s] || '#888',
+          weight: 5,
+          opacity: s === 0 ? 0.55 : 0.9,
+          dashArray: s === 2 ? '12 9' : s === 3 ? '2 10' : null,
+          lineCap: s === 3 ? 'round' : 'butt'
+        };
+      },
       onEachFeature: (feature, layer) => {
         const p = feature.properties;
         // Build popup as a real DOM tree to avoid HTML injection from
@@ -287,6 +295,92 @@ function parseUrlParams() {
   };
 }
 
+// Bottom sheet with three snap states (peek / half / full) driven by a drag
+// handle. Also renders the single locate FAB so it can sit just above the
+// sheet's visible edge. Drag uses pointer events; a tiny drag is treated as a
+// tap that cycles to the next state, and keyboard Enter/Space does the same.
+function BottomSheet({ children, onLocate, locateLabel, sheetLabel, handleLabel }) {
+  const sheetRef = useRef(null);
+  const fabRef = useRef(null);
+  const stateRef = useRef('peek');
+  const drag = useRef({ active: false, startY: 0, baseY: 0 });
+
+  const stateMap = useCallback(() => {
+    const sh = sheetRef.current?.offsetHeight || 0;
+    const ih = typeof window !== 'undefined' ? window.innerHeight : 800;
+    return { full: 0, half: Math.max(0, sh - Math.round(ih * 0.5)), peek: Math.max(0, sh - 220) };
+  }, []);
+
+  const apply = useCallback((st) => {
+    const sheet = sheetRef.current;
+    if (!sheet) return;
+    const m = stateMap();
+    const y = m[st] ?? m.peek;
+    sheet.style.setProperty('--sheet-y', y + 'px');
+    if (fabRef.current) {
+      const visible = sheet.offsetHeight - y;
+      fabRef.current.style.bottom = (visible + 16) + 'px';
+      fabRef.current.style.display = st === 'full' ? 'none' : 'grid';
+    }
+    stateRef.current = st;
+  }, [stateMap]);
+
+  useEffect(() => {
+    apply('peek');
+    const onResize = () => apply(stateRef.current);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [apply]);
+
+  const cycle = () => apply(stateRef.current === 'peek' ? 'half' : stateRef.current === 'half' ? 'full' : 'peek');
+
+  const onDown = (e) => {
+    drag.current = { active: true, startY: e.clientY, baseY: stateMap()[stateRef.current] };
+    if (sheetRef.current) sheetRef.current.style.transition = 'none';
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+  const onMove = (e) => {
+    if (!drag.current.active || !sheetRef.current) return;
+    const m = stateMap();
+    const ny = Math.min(m.peek, Math.max(m.full, drag.current.baseY + (e.clientY - drag.current.startY)));
+    sheetRef.current.style.setProperty('--sheet-y', ny + 'px');
+    if (fabRef.current) fabRef.current.style.bottom = ((sheetRef.current.offsetHeight - ny) + 16) + 'px';
+  };
+  const onUp = (e) => {
+    if (!drag.current.active) return;
+    drag.current.active = false;
+    if (sheetRef.current) sheetRef.current.style.transition = '';
+    const dy = e.clientY - drag.current.startY;
+    if (Math.abs(dy) < 6) { cycle(); return; }
+    const m = stateMap();
+    const ny = drag.current.baseY + dy;
+    let best = 'peek', bd = Infinity;
+    for (const k in m) { const d = Math.abs(m[k] - ny); if (d < bd) { bd = d; best = k; } }
+    apply(best);
+  };
+
+  return (
+    <>
+      <button ref={fabRef} className="fab-locate" type="button" onClick={onLocate} aria-label={locateLabel}>
+        <span aria-hidden="true">📍</span>
+      </button>
+      <section className="sheet" ref={sheetRef} aria-label={sheetLabel}>
+        <div
+          className="sheet-handle"
+          role="button"
+          tabIndex={0}
+          aria-label={handleLabel}
+          onPointerDown={onDown}
+          onPointerMove={onMove}
+          onPointerUp={onUp}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); cycle(); } }}
+        />
+        <div className="sheet-body">{children}</div>
+      </section>
+    </>
+  );
+}
+
 export default function MapView() {
   const { user } = useAuth();
   const [showSaveRoute, setShowSaveRoute] = useState(false);
@@ -318,7 +412,10 @@ export default function MapView() {
   const [wcOnly, setWcOnly] = useState(false);
   const [userPos, setUserPos] = useState(null);
   const [positionMode, setPositionMode] = useState(false);
-  const [panelOpen, setPanelOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [reportMode, setReportMode] = useState(false);
+  const [theme, setTheme] = useState('light');
+  const [zoom, setZoom] = useState(15);
   const mapRef = useRef(null);
   const lastImportRef = useRef(0);
   const graphRef = useRef(null);
@@ -394,6 +491,18 @@ export default function MapView() {
     }, 1500);
     return () => clearTimeout(timer);
   }, []);
+
+  // Theme: light default (outdoor readability) / dark / auto (system).
+  useEffect(() => {
+    const saved = localStorage.getItem('wheelca-theme');
+    if (saved === 'light' || saved === 'dark' || saved === 'auto') setTheme(saved);
+  }, []);
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (theme === 'auto') document.documentElement.removeAttribute('data-theme');
+    else document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('wheelca-theme', theme);
+  }, [theme]);
 
   const handleLangChange = (l) => {
     setLangState(l);
@@ -856,11 +965,48 @@ export default function MapView() {
     }
   };
 
+  // Start a route. If we already know the user position, prefill it as the
+  // start so the user only has to pick a destination tap; otherwise fall back
+  // to the original "tap start, then tap end" flow.
+  const startRouteFlow = () => {
+    setRoute(null);
+    setRouteInfo(null);
+    setSearchResult(null);
+    setReportMode(false);
+    if (userPos) {
+      setRouteStart([userPos[1], userPos[0]]);
+      setRouteMode('end');
+      showToast(t('toastClickEnd', lang));
+    } else {
+      setRouteMode('start');
+      showToast(t('toastClickStart', lang));
+    }
+  };
+
+  // Mobile-friendly barrier reporting: arm "tap the map" mode (right-click
+  // still works on desktop via the contextmenu handler below).
+  const armReport = () => {
+    setRouteMode(null);
+    setPositionMode(false);
+    setReportMode(true);
+    showToast(t('tapToReport', lang));
+  };
+
   function MapClickHandler() {
     const map = useMap();
-    useEffect(() => { map.doubleClickZoom.disable(); }, [map]);
+    useEffect(() => {
+      map.doubleClickZoom.disable();
+      setZoom(map.getZoom());
+    }, [map]);
     useMapEvents({
+      zoomend: (e) => setZoom(e.target.getZoom()),
       click: (e) => {
+        if (reportMode) {
+          setReportPos([e.latlng.lat, e.latlng.lng]);
+          setReportMode(false);
+          setShowReport(true);
+          return;
+        }
         if (positionMode) {
           setUserPos([e.latlng.lat, e.latlng.lng]);
           setPositionMode(false);
@@ -886,84 +1032,58 @@ export default function MapView() {
   const initialCenter = CITIES[city]?.center || CITIES.prague.center;
 
   return (
-    <div id="map-container" className={positionMode ? 'position-mode' : ''}>
+    <div id="map-container" className={(positionMode || reportMode) ? 'position-mode' : ''}>
       <UserMenu />
-      {/* Floating search bar - ALWAYS visible */}
+      {/* Top bar: search + menu */}
       <div className="search-float" ref={searchBoxRef} role="search">
-        <label htmlFor="map-search" className="visually-hidden">{t('searchPlaceholderShort', lang)}</label>
-        <input
-          id="map-search"
-          type="text"
-          value={searchQuery}
-          onChange={(e) => handleSearchInput(e.target.value)}
-          onKeyDown={handleSearchKeyDown}
-          placeholder={t('searchPlaceholderShort', lang)}
-          autoComplete="off"
-          aria-label={t('searchPlaceholderShort', lang)}
-        />
-        {searchQuery && (
-          <button className="search-clear" onClick={handleSearchClear} aria-label="Vymazat hledání" type="button">&times;</button>
-        )}
-        {searchResults !== null && (
-          <div className="search-results">
-            {searchResults.length === 0 ? (
-              <div className="search-no-results">{t('noResults', lang)}</div>
-            ) : (
-              searchResults.slice(0, 6).map((r, i) => (
-                <div key={i} className="search-item" onClick={() => handleSearchResultClick(r)}>
-                  {r.display_name}
-                </div>
-              ))
-            )}
-          </div>
-        )}
+        <div className="search-inputwrap">
+          <span className="search-ico" aria-hidden="true">🔍</span>
+          <label htmlFor="map-search" className="visually-hidden">{t('searchPlaceholderShort', lang)}</label>
+          <input
+            id="map-search"
+            type="text"
+            value={searchQuery}
+            onChange={(e) => handleSearchInput(e.target.value)}
+            onKeyDown={handleSearchKeyDown}
+            placeholder={t('searchPlaceholderShort', lang)}
+            autoComplete="off"
+            aria-label={t('searchPlaceholderShort', lang)}
+          />
+          {searchQuery && (
+            <button className="search-clear" onClick={handleSearchClear} aria-label="Vymazat hledání" type="button">&times;</button>
+          )}
+          {searchResults !== null && (
+            <div className="search-results">
+              {searchResults.length === 0 ? (
+                <div className="search-no-results">{t('noResults', lang)}</div>
+              ) : (
+                searchResults.slice(0, 6).map((r, i) => (
+                  <div key={i} className="search-item" onClick={() => handleSearchResultClick(r)}>
+                    {r.display_name}
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+        <button
+          className="menu-btn"
+          type="button"
+          onClick={() => setSettingsOpen(true)}
+          aria-label={t('settingsTitle', lang)}
+          aria-haspopup="dialog"
+        >
+          <span aria-hidden="true">☰</span>
+        </button>
       </div>
 
-      {/* Floating action buttons - ALWAYS visible */}
-      <nav className="fab-group" aria-label={t('panelOpen', lang)}>
-        <button
-          className="fab"
-          type="button"
-          onClick={() => setPanelOpen(!panelOpen)}
-          aria-label={panelOpen ? t('panelClose', lang) : t('panelOpen', lang)}
-          aria-expanded={panelOpen}
-        >
-          <span aria-hidden="true">{panelOpen ? '✕' : '☰'}</span>
-        </button>
-        <button
-          className="fab fab-locate"
-          type="button"
-          onClick={handleGeolocate}
-          aria-label={t('geoLocate', lang)}
-        >
-          <span aria-hidden="true">📍</span>
-        </button>
-        <button
-          className="fab fab-route"
-          type="button"
-          onClick={() => { setRouteMode('start'); setRoute(null); setRouteInfo(null); setSearchResult(null); showToast(t('toastClickStart', lang)); }}
-          aria-label={t('findRoute', lang)}
-        >
-          <span aria-hidden="true">🧭</span>
-        </button>
-        <button
-          className="fab fab-wc"
-          type="button"
-          onClick={handleFindWc}
-          aria-label={t('wcNearest', lang)}
-        >
-          <span aria-hidden="true">🚻</span>
-        </button>
-        <button
-          className="fab fab-layer"
-          type="button"
-          onClick={() => setLayers(l => ({ ...l, footways: !l.footways }))}
-          aria-label={layers.footways ? 'Skrýt chodníky' : 'Zobrazit chodníky'}
-          aria-pressed={layers.footways}
-        >
-          <span aria-hidden="true">{layers.footways ? '🟢' : '⚫'}</span>
-        </button>
-      </nav>
+      {/* Low-zoom empty state */}
+      {zoom < 15 && (
+        <div className="zoomhint">
+          <p>{t('zoomHintText', lang)}</p>
+          <button className="btn btn-primary" type="button" onClick={handleGeolocate}>{t('jumpToMe', lang)}</button>
+        </div>
+      )}
 
       {/* Map */}
       <MapContainer
@@ -1035,262 +1155,245 @@ export default function MapView() {
         )}
       </MapContainer>
 
-      {/* Collapsible panel */}
-      <div className={'panel' + (panelOpen ? '' : ' collapsed')}>
-        <div className="panel-header">
-          <h2>
-            <span>WheelCA</span>
-            {isOffline && <span style={{ fontSize: 11, color: '#ef4444', fontWeight: 400 }}>{t('offline', lang)}</span>}
-          </h2>
-          <button className="panel-close" onClick={() => setPanelOpen(false)}>&times;</button>
-        </div>
-
-        {/* Stats */}
-        {stats && (
-          <div className="stats-grid">
-            <div className="stat-card">
-              <div className="stat-value">{stats.accessible_pois || 0}</div>
-              <div className="stat-label">{t('statAccessible', lang)}</div>
-            </div>
-            <div className="stat-card">
-              <div className="stat-value">{stats.active_barriers || 0}</div>
-              <div className="stat-label">{t('statBarriers', lang)}</div>
-            </div>
-            <div className="stat-card">
-              <div className="stat-value">{stats.total_footways || 0}</div>
-              <div className="stat-label">{t('statFootways', lang)}</div>
-            </div>
-            <div className="stat-card">
-              <div className="stat-value">{stats.total_pois || 0}</div>
-              <div className="stat-label">{t('statTotal', lang)}</div>
-            </div>
-            {stats.total_toilets > 0 && (
-              <div className="stat-card">
-                <div className="stat-value">{stats.total_toilets}</div>
-                <div className="stat-label">{t('statToilets', lang)} ({stats.accessible_toilets || 0} \u267f)</div>
-              </div>
-            )}
-          </div>
+      {/* Bottom sheet: primary actions + active route */}
+      <BottomSheet
+        onLocate={handleGeolocate}
+        locateLabel={t('geoLocate', lang)}
+        sheetLabel={t('navigation', lang)}
+        handleLabel={t('navigation', lang)}
+      >
+        {isOffline && (
+          <div className="sheet-title"><span className="badge-offline">{t('offline', lang)}</span></div>
         )}
 
-        {/* City selector + Language */}
-        <h3>{t('selectCity', lang)}</h3>
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-          <select value={city} onChange={(e) => handleCityChange(e.target.value)} style={{ flex: 1, marginBottom: 0 }}>
-            {Object.entries(CITIES).map(([key, c]) => (
-              <option key={key} value={key}>{c.name[lang] || c.name.en}</option>
-            ))}
-          </select>
-          {SUPPORTED_LANGS.map(sl => (
-            <button key={sl.code}
-              className="btn btn-sm"
-              style={{
-                padding: '4px 8px', fontSize: 11,
-                background: lang === sl.code ? 'var(--primary)' : 'var(--surface)',
-                color: lang === sl.code ? 'white' : 'var(--text-muted)',
-                border: '1px solid var(--border)', borderRadius: 6, cursor: 'pointer', fontWeight: 600
-              }}
-              onClick={() => handleLangChange(sl.code)}>
-              {sl.label}
-            </button>
-          ))}
-        </div>
-
-        {/* WC section */}
-        <h3>{'\ud83d\udebb'} WC</h3>
-        <div className="btn-group">
-          <button className="btn btn-primary" onClick={handleFindWc} style={{ background: 'var(--purple)' }}>
-            {'\ud83d\udebb'} {t('wcNearest', lang)}
-          </button>
-          <label className="layer-toggle">
-            <input type="checkbox" checked={wcOnly} onChange={() => setWcOnly(!wcOnly)} />
-            {t('wcFilter', lang)}
-          </label>
-        </div>
-
-        {/* Layers */}
-        <h3>{t('layers', lang)}</h3>
-        <div>
-          {[['pois', t('layerPois', lang)], ['footways', t('layerFootways', lang)], ['barriers', t('layerBarriers', lang)]].map(([key, label]) => (
-            <label className="layer-toggle" key={key}>
-              <input type="checkbox" checked={layers[key]}
-                onChange={() => setLayers(l => ({ ...l, [key]: !l[key] }))} />
-              {label}
-            </label>
-          ))}
-        </div>
-
-        {/* Navigation */}
-        <h3>{t('navigation', lang)}</h3>
-        <div style={{ marginBottom: 6 }}>
-          <div style={{ display: 'flex', gap: 4, marginBottom: 6, flexWrap: 'wrap' }}>
-            {Object.entries(ROUTE_PROFILES).map(([key, p]) => (
-              <button key={key}
-                className={'btn btn-sm ' + (routeProfile === key ? 'btn-primary' : '')}
-                style={routeProfile !== key ? { background: 'var(--surface)', color: 'var(--text-muted)', border: '1px solid var(--border)' } : {}}
-                onClick={() => setRouteProfile(key)}>
-                {p.name}
-              </button>
-            ))}
-            {!isOffline && (
-              <button
-                className={'btn btn-sm ' + (routeProfile === 'server' ? 'btn-primary' : '')}
-                style={routeProfile !== 'server' ? { background: 'var(--surface)', color: 'var(--text-muted)', border: '1px solid var(--border)' } : {}}
-                onClick={() => setRouteProfile('server')}>
-                {t('server', lang)}
-              </button>
-            )}
-          </div>
-        </div>
-        <div className="btn-group">
-          <button className="btn btn-primary" onClick={() => { setRouteMode('start'); setRoute(null); setRouteInfo(null); setSearchResult(null); showToast(t('toastClickStart', lang)); }}>
-            {t('findRoute', lang)}
-          </button>
-          {route && (
-            <>
-              <button className="btn btn-danger btn-sm" onClick={() => { setRoute(null); setRouteStart(null); setRouteEnd(null); setRouteInfo(null); setSearchResult(null); setLayers(l => ({ ...l, footways: true })); }}>{t('cancel', lang)}</button>
-              <button className="btn btn-sm" style={{ background: 'var(--surface)', color: 'var(--primary)', border: '1px solid var(--primary)' }} onClick={handleGpxExport}>
-                {t('gpxExport', lang)}
-              </button>
-              <button className="btn btn-sm" style={{ background: 'var(--surface)', color: 'var(--primary)', border: '1px solid var(--primary)' }} onClick={handleShareUrl}>
-                {t('shareUrl', lang)}
-              </button>
-              {user && <button className="btn btn-sm" style={{background:"#333",color:"#4cc9f0",border:"1px solid #4cc9f0"}} onClick={() => setShowSaveRoute(true)}>Uložit trasu</button>}
-            </>
-          )}
-        </div>
-        {routeMode === 'start' && <p style={{ fontSize: 13, color: 'var(--primary)' }}>{t('clickStart', lang)}</p>}
-        {routeMode === 'end' && <p style={{ fontSize: 13, color: 'var(--primary)' }}>{t('clickEnd', lang)}</p>}
-
+        {/* Active route card */}
         {routeInfo && (
-          <div style={{ background: 'var(--surface)', borderRadius: 8, padding: 10, margin: '8px 0', fontSize: 13, border: '1px solid var(--border)' }}>
+          <div className="routecard">
             {routeInfo.engine?.startsWith('offline-') ? (
-              <div style={{ background: '#0891b222', border: '1px solid var(--primary)', borderRadius: 6, padding: '6px 10px', marginBottom: 8, color: 'var(--primary)', fontSize: 12 }}>
+              <div className="rc-badge" style={{ background: 'color-mix(in srgb, var(--primary) 16%, transparent)', color: 'var(--primary)' }}>
                 {t('offlineRoute', lang)} - {routeInfo.engine.includes('accessible') ? t('mostAccessible', lang) : t('shortestRoute', lang)}
               </div>
             ) : routeInfo.engine !== 'osrm-foot' ? (
-              <div style={{ background: '#22c55e22', border: '1px solid var(--green)', borderRadius: 6, padding: '6px 10px', marginBottom: 8, color: 'var(--green)', fontSize: 12 }}>
-                {t('wheelchairRoute', lang)}
+              <div className="rc-badge" style={{ background: 'color-mix(in srgb, var(--green) 18%, transparent)', color: 'var(--green)' }}>
+                ♿ {t('wheelchairRoute', lang)}
               </div>
             ) : (
-              <div style={{ background: '#eab30822', border: '1px solid var(--yellow)', borderRadius: 6, padding: '6px 10px', marginBottom: 8, color: 'var(--yellow)', fontSize: 12 }}>
+              <div className="rc-badge" style={{ background: 'color-mix(in srgb, var(--yellow) 18%, transparent)', color: 'var(--yellow)' }}>
                 {t('footRoute', lang)}
               </div>
             )}
-            <div style={{ display: 'flex', gap: 16, marginBottom: 6 }}>
-              <span><b>{routeInfo.dist ? (routeInfo.dist/1000).toFixed(1) : '?'} km</b></span>
-              <span>{routeInfo.dur ? Math.round(routeInfo.dur/60) : '?'} min</span>
+            <div style={{ display: 'flex', gap: 16, alignItems: 'baseline', marginBottom: 8 }}>
+              <span style={{ fontSize: 22, fontWeight: 800 }}>{routeInfo.dist ? (routeInfo.dist/1000).toFixed(1) : '?'} km</span>
+              <span style={{ color: 'var(--text-muted)' }}>{routeInfo.dur ? Math.round(routeInfo.dur/60) : '?'} min</span>
             </div>
             {routeInfo.accessibility && (
               <div style={{ marginBottom: 6 }}>
-                <div style={{ display: 'flex', height: 6, borderRadius: 3, overflow: 'hidden', marginBottom: 4 }}>
-                  {routeInfo.accessibility.good > 0 && <div style={{ width: routeInfo.accessibility.good + '%', background: '#22c55e' }} />}
-                  {routeInfo.accessibility.limited > 0 && <div style={{ width: routeInfo.accessibility.limited + '%', background: '#eab308' }} />}
-                  {routeInfo.accessibility.bad > 0 && <div style={{ width: routeInfo.accessibility.bad + '%', background: '#ef4444' }} />}
-                  {routeInfo.accessibility.unknown > 0 && <div style={{ width: routeInfo.accessibility.unknown + '%', background: '#888' }} />}
+                <div className="accbar">
+                  {routeInfo.accessibility.good > 0 && <div style={{ width: routeInfo.accessibility.good + '%', background: 'var(--acc-good)' }} />}
+                  {routeInfo.accessibility.limited > 0 && <div style={{ width: routeInfo.accessibility.limited + '%', background: 'var(--acc-limited)' }} />}
+                  {routeInfo.accessibility.bad > 0 && <div style={{ width: routeInfo.accessibility.bad + '%', background: 'var(--acc-bad)' }} />}
+                  {routeInfo.accessibility.unknown > 0 && <div style={{ width: routeInfo.accessibility.unknown + '%', background: 'var(--acc-unknown)' }} />}
                 </div>
-                <div style={{ display: 'flex', gap: 8, fontSize: 10, color: 'var(--text-muted)', flexWrap: 'wrap' }}>
-                  {routeInfo.accessibility.good > 0 && <span style={{ color: '#22c55e' }}>{routeInfo.accessibility.good}{t('pctAccessible', lang)}</span>}
-                  {routeInfo.accessibility.limited > 0 && <span style={{ color: '#eab308' }}>{routeInfo.accessibility.limited}{t('pctLimited', lang)}</span>}
-                  {routeInfo.accessibility.bad > 0 && <span style={{ color: '#ef4444' }}>{routeInfo.accessibility.bad}{t('pctBad', lang)}</span>}
-                  {routeInfo.accessibility.unknown > 0 && <span style={{ color: '#888' }}>{routeInfo.accessibility.unknown}{t('pctUnknown', lang)}</span>}
+                <div className="acc-legend">
+                  {routeInfo.accessibility.good > 0 && <span style={{ color: 'var(--acc-good)' }}><i className="acc-dot" style={{ background: 'var(--acc-good)' }} />{routeInfo.accessibility.good}{t('pctAccessible', lang)}</span>}
+                  {routeInfo.accessibility.limited > 0 && <span style={{ color: 'var(--acc-limited)' }}><i className="acc-dot" style={{ background: 'var(--acc-limited)' }} />{routeInfo.accessibility.limited}{t('pctLimited', lang)}</span>}
+                  {routeInfo.accessibility.bad > 0 && <span style={{ color: 'var(--acc-bad)' }}><i className="acc-dot" style={{ background: 'var(--acc-bad)' }} />{routeInfo.accessibility.bad}{t('pctBad', lang)}</span>}
+                  {routeInfo.accessibility.unknown > 0 && <span style={{ color: 'var(--acc-unknown)' }}><i className="acc-dot" style={{ background: 'var(--acc-unknown)' }} />{routeInfo.accessibility.unknown}{t('pctUnknown', lang)}</span>}
                 </div>
               </div>
             )}
-            {routeInfo.warning && <p style={{ color: 'var(--yellow)', fontSize: 11, marginBottom: 6 }}>{routeInfo.warning}</p>}
+            {routeInfo.warning && <p style={{ color: 'var(--yellow)', fontSize: 12, marginBottom: 6 }}>{routeInfo.warning}</p>}
             {routeInfo.steps && routeInfo.steps.length > 0 && (
-              <div style={{ maxHeight: 120, overflowY: 'auto' }}>
+              <div style={{ maxHeight: 140, overflowY: 'auto', marginTop: 4 }}>
                 {routeInfo.steps.map((s, i) => (
-                  <div key={i} style={{ padding: '2px 0', borderBottom: '1px solid var(--border)', color: 'var(--text-muted)' }}>
+                  <div key={i} style={{ padding: '4px 0', borderBottom: '1px solid var(--border)', color: 'var(--text-muted)', fontSize: 13 }}>
                     {s.instruction}{s.name ? ' - ' + s.name : ''} <span style={{ color: 'var(--text-light)' }}>({s.distance > 1000 ? (s.distance/1000).toFixed(1) + 'km' : Math.round(s.distance) + 'm'})</span>
                   </div>
                 ))}
               </div>
             )}
+            <div className="btn-group" style={{ marginTop: 10 }}>
+              <button className="btn btn-danger btn-sm" onClick={() => { setRoute(null); setRouteStart(null); setRouteEnd(null); setRouteInfo(null); setSearchResult(null); setLayers(l => ({ ...l, footways: true })); }}>{t('cancel', lang)}</button>
+              <button className="btn btn-ghost btn-sm" onClick={handleGpxExport}>{t('gpxExport', lang)}</button>
+              <button className="btn btn-ghost btn-sm" onClick={handleShareUrl}>{t('shareUrl', lang)}</button>
+              {user && <button className="btn btn-ghost btn-sm" onClick={() => setShowSaveRoute(true)}>Uložit trasu</button>}
+            </div>
           </div>
         )}
 
-        {/* Import */}
-        {!isOffline && (
-          <>
-            <h3>{t('importTitle', lang)}</h3>
-            <button className="btn btn-primary" onClick={handleImport} disabled={loading}>
-              {loading ? t('importing', lang) : t('importBtn', lang)}
-            </button>
-            <p style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>{t('importDesc', lang)}</p>
-          </>
-        )}
-
-        {/* Offline Manager */}
-        <OfflineManager onStatusChange={handleOfflineStatusChange} onDataUpdated={handleDataUpdated} lang={lang} city={city} onCityChange={handleCityChange} />
-
-        {/* Help/Legend - collapsible */}
-        <div style={{ marginTop: 8 }}>
-          <button className="btn btn-sm" onClick={() => setShowHelp(!showHelp)}
-            style={{ background: 'var(--surface)', color: 'var(--text-muted)', border: '1px solid var(--border)', width: '100%' }}>
-            {showHelp ? t('helpClose', lang) : t('help', lang)}
+        {/* Primary actions */}
+        <div className="actions">
+          <button className="action action-primary" type="button" onClick={startRouteFlow}>
+            <span className="a-ico" aria-hidden="true">🧭</span>
+            <span>{t('findRoute', lang)}</span>
+            {userPos && <span className="a-sub">{t('routeFromMe', lang)}</span>}
+          </button>
+          <button className="action action-secondary" type="button" onClick={handleFindWc}>
+            <span className="a-ico" aria-hidden="true">🚻</span>
+            <span>{t('wcNearest', lang)}</span>
+            <span className="a-sub">{t('wcSub', lang)}</span>
           </button>
         </div>
-        {showHelp && (
-          <div className="help-section" style={{ marginTop: 8 }}>
-            <div className="help-block">
-              <h4>{t('helpMapTitle', lang)}</h4>
-              <p>{t('helpMapText', lang)}</p>
-            </div>
-            <div className="help-block">
-              <h4>{t('helpLinesTitle', lang)}</h4>
-              <div className="legend">
-                <div className="legend-item">
-                  <div className="legend-color" style={{ background: '#22c55e' }}></div>
-                  <span>{t('helpGreen', lang)}</span>
-                </div>
-                <div className="legend-item">
-                  <div className="legend-color" style={{ background: '#eab308' }}></div>
-                  <span>{t('helpYellow', lang)}</span>
-                </div>
-                <div className="legend-item">
-                  <div className="legend-color" style={{ background: '#ef4444' }}></div>
-                  <span>{t('helpRed', lang)}</span>
-                </div>
-                <div className="legend-item">
-                  <div className="legend-color" style={{ background: '#888' }}></div>
-                  <span>{t('helpGray', lang)}</span>
-                </div>
+
+        {/* Report barrier — always reachable, works on mobile (fixes P0) */}
+        <button className={'action-report' + (reportMode ? ' armed' : '')} type="button" onClick={armReport}>
+          <span aria-hidden="true">⚠️</span> {t('reportTitle', lang)}
+        </button>
+
+        {routeMode === 'start' && <p style={{ fontSize: 14, color: 'var(--primary)', marginTop: 8 }}>{t('clickStart', lang)}</p>}
+        {routeMode === 'end' && <p style={{ fontSize: 14, color: 'var(--primary)', marginTop: 8 }}>{t('clickEnd', lang)}</p>}
+
+        {/* Route profile */}
+        <div className="sec-title">{t('navigation', lang)}</div>
+        <div className="seg">
+          {Object.entries(ROUTE_PROFILES).map(([key, p]) => (
+            <button key={key} type="button" className={routeProfile === key ? 'active' : ''} aria-pressed={routeProfile === key} onClick={() => setRouteProfile(key)}>
+              {p.name}
+            </button>
+          ))}
+          {!isOffline && (
+            <button type="button" className={routeProfile === 'server' ? 'active' : ''} aria-pressed={routeProfile === 'server'} onClick={() => setRouteProfile('server')}>
+              {t('server', lang)}
+            </button>
+          )}
+        </div>
+
+        {/* Footway legend — dual encoding (colour + line pattern + icon) */}
+        <div className="sec-title">{t('helpLinesTitle', lang)}</div>
+        <div className="legend">
+          <div className="legend-item"><span className="leg-swatch good" /><span className="leg-ico" aria-hidden="true">✓</span>{t('helpGreen', lang)}</div>
+          <div className="legend-item"><span className="leg-swatch limited" /><span className="leg-ico" aria-hidden="true">≈</span>{t('helpYellow', lang)}</div>
+          <div className="legend-item"><span className="leg-swatch bad" /><span className="leg-ico" aria-hidden="true">⚠</span>{t('helpRed', lang)}</div>
+          <div className="legend-item"><span className="leg-swatch unknown" /><span className="leg-ico" aria-hidden="true">?</span>{t('helpGray', lang)}</div>
+        </div>
+
+        <p style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 14 }}>Data: © OpenStreetMap contributors</p>
+      </BottomSheet>
+
+      {/* Settings & layers overlay */}
+      <div className={'overlay' + (settingsOpen ? ' show' : '')} role="dialog" aria-modal="true" aria-label={t('settingsTitle', lang)}>
+        <div className="ov-head">
+          <button className="ov-back" type="button" onClick={() => setSettingsOpen(false)} aria-label={t('back', lang)}>
+            <span aria-hidden="true">←</span>
+          </button>
+          <h1>{t('settingsTitle', lang)}</h1>
+        </div>
+        <div className="ov-body">
+          {/* Stats */}
+          {stats && (
+            <div className="stats-grid">
+              <div className="stat-card">
+                <div className="stat-value">{stats.accessible_pois || 0}</div>
+                <div className="stat-label">{t('statAccessible', lang)}</div>
               </div>
-            </div>
-            <div className="help-block">
-              <h4>{t('helpDotsTitle', lang)}</h4>
-              <div className="legend">
-                <div className="legend-item">
-                  <div style={{ width: 12, height: 12, borderRadius: '50%', background: '#22c55e', border: '2px solid white', flexShrink: 0 }}></div>
-                  <span>{t('helpDotGreen', lang)}</span>
-                </div>
-                <div className="legend-item">
-                  <div style={{ width: 12, height: 12, borderRadius: '50%', background: '#eab308', border: '2px solid white', flexShrink: 0 }}></div>
-                  <span>{t('helpDotYellow', lang)}</span>
-                </div>
-                <div className="legend-item">
-                  <div style={{ width: 12, height: 12, borderRadius: '50%', background: '#ef4444', border: '2px solid white', flexShrink: 0 }}></div>
-                  <span>{t('helpDotRed', lang)}</span>
-                </div>
+              <div className="stat-card">
+                <div className="stat-value">{stats.active_barriers || 0}</div>
+                <div className="stat-label">{t('statBarriers', lang)}</div>
               </div>
+              <div className="stat-card">
+                <div className="stat-value">{stats.total_footways || 0}</div>
+                <div className="stat-label">{t('statFootways', lang)}</div>
+              </div>
+              <div className="stat-card">
+                <div className="stat-value">{stats.total_pois || 0}</div>
+                <div className="stat-label">{t('statTotal', lang)}</div>
+              </div>
+              {stats.total_toilets > 0 && (
+                <div className="stat-card">
+                  <div className="stat-value">{stats.total_toilets}</div>
+                  <div className="stat-label">{t('statToilets', lang)} ({stats.accessible_toilets || 0} ♿)</div>
+                </div>
+              )}
             </div>
-            <div className="help-block">
-              <h4>{t('helpHowTitle', lang)}</h4>
-              <ul>
-                <li>{t('helpZoom', lang)}</li>
-                <li>{t('helpClick', lang)}</li>
-                <li>{t('helpRoute', lang)}</li>
-                <li>{t('helpRightClick', lang)}</li>
-                <li>{t('helpOffline', lang)}</li>
-              </ul>
+          )}
+
+          {/* Appearance / theme */}
+          <div className="sec-title">{t('appearance', lang)}</div>
+          <div className="ov-row">
+            <div>
+              <span className="ov-label">{t('themeMode', lang)}</span>
+              <div className="sub">{t('themeModeSub', lang)}</div>
+            </div>
+            <div className="seg" role="group" aria-label={t('themeMode', lang)}>
+              {[['light', t('themeLight', lang)], ['dark', t('themeDark', lang)], ['auto', t('themeAuto', lang)]].map(([k, label]) => (
+                <button key={k} type="button" className={theme === k ? 'active' : ''} aria-pressed={theme === k} onClick={() => setTheme(k)}>{label}</button>
+              ))}
             </div>
           </div>
-        )}
 
-        {/* Footer */}
-        <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 12 }}>{t('rightClickHint', lang)}</p>
-        <p style={{ fontSize: 10, color: 'var(--text-light)', marginTop: 4 }}>Data: OpenStreetMap contributors</p>
+          {/* Layers */}
+          <div className="sec-title">{t('layers', lang)}</div>
+          {[['pois', t('layerPois', lang)], ['footways', t('layerFootways', lang)], ['barriers', t('layerBarriers', lang)]].map(([key, label]) => (
+            <div className="ov-row" key={key}>
+              <span className="ov-label">{label}</span>
+              <label className="toggle">
+                <input type="checkbox" checked={layers[key]} onChange={() => setLayers(l => ({ ...l, [key]: !l[key] }))} aria-label={label} />
+                <span className="track" /><span className="thumb" />
+              </label>
+            </div>
+          ))}
+          <div className="ov-row">
+            <span className="ov-label">{t('wcFilter', lang)}</span>
+            <label className="toggle">
+              <input type="checkbox" checked={wcOnly} onChange={() => setWcOnly(!wcOnly)} aria-label={t('wcFilter', lang)} />
+              <span className="track" /><span className="thumb" />
+            </label>
+          </div>
+
+          {/* City + language */}
+          <div className="sec-title">{t('selectCity', lang)}</div>
+          <select value={city} onChange={(e) => handleCityChange(e.target.value)} aria-label={t('selectCity', lang)}>
+            {Object.entries(CITIES).map(([key, c]) => (
+              <option key={key} value={key}>{c.name[lang] || c.name.en}</option>
+            ))}
+          </select>
+          <div className="ov-row">
+            <span className="ov-label">Jazyk / Language</span>
+            <div className="seg" role="group" aria-label="Jazyk">
+              {SUPPORTED_LANGS.map(sl => (
+                <button key={sl.code} type="button" className={lang === sl.code ? 'active' : ''} aria-pressed={lang === sl.code} onClick={() => handleLangChange(sl.code)}>{sl.label}</button>
+              ))}
+            </div>
+          </div>
+
+          {/* Import */}
+          {!isOffline && (
+            <>
+              <div className="sec-title">{t('importTitle', lang)}</div>
+              <button className="btn btn-primary" type="button" onClick={handleImport} disabled={loading} style={{ width: '100%' }}>
+                {loading ? t('importing', lang) : t('importBtn', lang)}
+              </button>
+              <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>{t('importDesc', lang)}</p>
+            </>
+          )}
+
+          {/* Offline Manager */}
+          <OfflineManager onStatusChange={handleOfflineStatusChange} onDataUpdated={handleDataUpdated} lang={lang} city={city} onCityChange={handleCityChange} />
+
+          {/* Help/Legend - collapsible */}
+          <div style={{ marginTop: 8 }}>
+            <button className="btn btn-ghost" type="button" onClick={() => setShowHelp(!showHelp)} style={{ width: '100%' }}>
+              {showHelp ? t('helpClose', lang) : t('help', lang)}
+            </button>
+          </div>
+          {showHelp && (
+            <div className="help-section" style={{ marginTop: 8 }}>
+              <div className="help-block">
+                <h4>{t('helpMapTitle', lang)}</h4>
+                <p>{t('helpMapText', lang)}</p>
+              </div>
+              <div className="help-block">
+                <h4>{t('helpHowTitle', lang)}</h4>
+                <ul>
+                  <li>{t('helpZoom', lang)}</li>
+                  <li>{t('helpClick', lang)}</li>
+                  <li>{t('helpRoute', lang)}</li>
+                  <li>{t('helpOffline', lang)}</li>
+                </ul>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Dialogs */}
