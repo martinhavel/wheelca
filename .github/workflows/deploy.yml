@@ -1,93 +1,46 @@
-name: Deploy Wheelca
+name: Validate Wheelca
 
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
-jobs:
-  test:
-    name: Build & Test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+permissions:
+  contents: read
 
-      - uses: actions/setup-node@v4
+jobs:
+  validate:
+    name: Validate application
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # actions/checkout v4.2.2; the immutable SHA records the exact action used.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      # actions/setup-node v4.4.0; keep dependency installation lockfile-frozen.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
 
-      - name: Install backend dependencies
+      - name: Install backend dependencies from lockfile
         working-directory: backend
-        run: npm install
+        run: npm ci
 
-      - name: Install frontend dependencies
+      - name: Validate backend JavaScript syntax
+        working-directory: backend
+        run: find src -type f -name '*.js' -exec node --check {} \;
+
+      - name: Install frontend dependencies from lockfile
         working-directory: frontend
-        run: npm install
+        run: npm ci
 
       - name: Build frontend
         working-directory: frontend
         env:
-          NEXT_PUBLIC_API_URL: https://api-stage-wheelca.mhai.app
+          NEXT_PUBLIC_API_URL: http://localhost:3010
         run: npm run build
-
-  deploy-staging:
-    name: Deploy to Staging (RPi5)
-    needs: test
-    runs-on: [self-hosted, raspi5]
-    environment: staging
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Sync application code
-        run: |
-          rsync -a --delete --exclude='node_modules' \
-            ./backend/ /opt/docker/compose/wheelchair-map/backend/
-          rsync -a --delete --exclude='node_modules' \
-            ./frontend/ /opt/docker/compose/wheelchair-map/frontend/
-          rsync -a ./scripts/ /opt/docker/compose/wheelchair-map/scripts/
-
-      - name: Build and restart containers
-        working-directory: /opt/docker/compose/wheelchair-map
-        run: |
-          docker compose build backend frontend
-          docker compose up -d --force-recreate backend frontend
-          echo "Staging deploy complete: $(date)"
-
-  deploy-production:
-    name: Deploy to Production (Hetzner)
-    needs: deploy-staging
-    runs-on: ubuntu-latest
-    environment: production
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup SSH key
-        run: |
-          mkdir -p ~/.ssh
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          ssh-keyscan -H ${{ secrets.PRODUCTION_HOST }} >> ~/.ssh/known_hosts
-
-      - name: Sync application code to Hetzner
-        run: |
-          rsync -avz --delete --exclude='node_modules' \
-            -e "ssh -i ~/.ssh/deploy_key" \
-            ./backend/ martin@${{ secrets.PRODUCTION_HOST }}:/opt/docker/compose/wheelchair-map/backend/
-          rsync -avz --delete --exclude='node_modules' \
-            -e "ssh -i ~/.ssh/deploy_key" \
-            ./frontend/ martin@${{ secrets.PRODUCTION_HOST }}:/opt/docker/compose/wheelchair-map/frontend/
-          rsync -avz \
-            -e "ssh -i ~/.ssh/deploy_key" \
-            ./scripts/ martin@${{ secrets.PRODUCTION_HOST }}:/opt/docker/compose/wheelchair-map/scripts/
-
-      - name: Build and restart containers
-        uses: appleboy/ssh-action@v1
-        with:
-          host: ${{ secrets.PRODUCTION_HOST }}
-          username: martin
-          key: ${{ secrets.DEPLOY_SSH_KEY }}
-          script: |
-            cd /opt/docker/compose/wheelchair-map
-            docker compose build backend frontend
-            docker compose up -d --force-recreate backend frontend
-            echo "Production deploy complete: $(date)"
